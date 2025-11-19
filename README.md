@@ -73,10 +73,15 @@ cargo run --release
 
 ## Network Configuration
 
+**Important Note about START_BLOCK:**
+- `START_BLOCK` is **only used on the first run** when no database exists
+- On subsequent runs, the application **automatically resumes** from the last synced block stored in the database
+- To start fresh, delete the database file: `rm -rf ./data/aave.db*`
+
 ### Ethereum Mainnet
 ```env
 POOL_ADDRESS=0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2
-START_BLOCK=16291127
+START_BLOCK=16291127  # Only used on first run
 ```
 
 ### Polygon
@@ -201,12 +206,61 @@ ORDER BY block_number DESC
 LIMIT 100;
 ```
 
+## Sync Resume & Recovery
+
+The application automatically saves sync progress to the database:
+
+### How It Works
+
+1. **First Run** (no database exists):
+   - Uses `START_BLOCK` from `.env` as the starting point
+   - Creates database and `sync_state` table
+   - Updates sync progress after each batch (every 10,000 blocks)
+
+2. **Resume** (database exists):
+   - **Ignores `START_BLOCK` config** and uses saved progress instead
+   - Automatically continues from `last_synced_block + 1`
+   - Shows clear log messages indicating resume point
+
+3. **Real-time Mode**:
+   - Continuously updates `sync_state` with each new block
+   - If interrupted, resumes from last processed block
+
+### Starting Fresh
+
+To reset and start over from `START_BLOCK`:
+
+```bash
+# Stop the application, then delete the database
+rm -rf ./data/aave.db*
+
+# Restart - will use START_BLOCK from .env
+cargo run --release
+```
+
+### Example Logs
+
+**First Run:**
+```
+INFO  🆕 No previous sync state found - starting fresh sync
+INFO  📍 Starting from block 16291127 (from START_BLOCK config)
+INFO  Starting historical event sync
+```
+
+**Resume:**
+```
+INFO  🔄 Database found! Resuming sync from block 19450001 (previous sync stopped at block 19450000)
+INFO  📝 Note: START_BLOCK config is ignored when resuming from existing database
+INFO  Starting historical event sync
+```
+
 ## Performance
 
 - **Batch Processing**: Historical events fetched in 10,000 block batches to optimize RPC usage
 - **Indexed Queries**: All tables have appropriate indexes for fast lookups
 - **WAL Mode**: SQLite configured with Write-Ahead Logging for better concurrency
 - **Connection Pooling**: Configurable connection pool (default: 5 connections)
+- **Automatic Resume**: Saves progress after each batch, safe to interrupt and restart
 
 ## Architecture
 

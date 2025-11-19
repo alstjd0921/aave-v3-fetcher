@@ -57,13 +57,20 @@ async fn main() -> Result<()> {
 
     // Determine starting block for sync
     let sync_start_block = if let Some(sync_state) = repo.get_sync_state().await? {
+        let resume_block = (sync_state.last_synced_block + 1) as u64;
         info!(
-            "Resuming from block {} (last synced block)",
-            sync_state.last_synced_block
+            "🔄 Database found! Resuming sync from block {} (previous sync stopped at block {})",
+            resume_block, sync_state.last_synced_block
         );
-        (sync_state.last_synced_block + 1) as u64
+        info!("📝 Note: START_BLOCK config is ignored when resuming from existing database");
+        resume_block
     } else {
-        info!("Starting fresh sync from block {}", config.start_block);
+        info!("🆕 No previous sync state found - starting fresh sync");
+        if config.start_block == 0 {
+            info!("⚠️  WARNING: START_BLOCK is 0. Syncing from genesis will take a very long time!");
+            info!("💡 Tip: Set START_BLOCK to Aave V3 deployment block (Ethereum: 16291127)");
+        }
+        info!("📍 Starting from block {} (from START_BLOCK config)", config.start_block);
         config.start_block
     };
 
