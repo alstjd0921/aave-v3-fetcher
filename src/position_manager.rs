@@ -147,12 +147,20 @@ impl PositionManager {
         position.last_updated_tx = tx_hash;
         position.updated_at = chrono::Utc::now().timestamp();
 
-        self.repo.upsert_position(&position).await?;
-
-        debug!(
-            "Withdraw: user={} reserve={} amount={} new_balance={}",
-            user_str, reserve_str, amount, new_supply
-        );
+        // Delete position if both balances are zero
+        if new_supply == U256::ZERO && position.get_borrow_balance() == U256::ZERO {
+            self.repo.delete_position(&user_str, &reserve_str).await?;
+            debug!(
+                "Withdraw: user={} reserve={} amount={} - Position deleted (both balances zero)",
+                user_str, reserve_str, amount
+            );
+        } else {
+            self.repo.upsert_position(&position).await?;
+            debug!(
+                "Withdraw: user={} reserve={} amount={} new_balance={}",
+                user_str, reserve_str, amount, new_supply
+            );
+        }
 
         Ok(())
     }
@@ -223,12 +231,20 @@ impl PositionManager {
         position.last_updated_tx = tx_hash;
         position.updated_at = chrono::Utc::now().timestamp();
 
-        self.repo.upsert_position(&position).await?;
-
-        debug!(
-            "Repay: user={} reserve={} amount={} new_balance={}",
-            user_str, reserve_str, amount, new_borrow
-        );
+        // Delete position if both balances are zero
+        if new_borrow == U256::ZERO && position.get_supply_balance() == U256::ZERO {
+            self.repo.delete_position(&user_str, &reserve_str).await?;
+            debug!(
+                "Repay: user={} reserve={} amount={} - Position deleted (both balances zero)",
+                user_str, reserve_str, amount
+            );
+        } else {
+            self.repo.upsert_position(&position).await?;
+            debug!(
+                "Repay: user={} reserve={} amount={} new_balance={}",
+                user_str, reserve_str, amount, new_borrow
+            );
+        }
 
         Ok(())
     }
@@ -261,7 +277,12 @@ impl PositionManager {
             debt_position.last_updated_tx = tx_hash.clone();
             debt_position.updated_at = chrono::Utc::now().timestamp();
 
-            self.repo.upsert_position(&debt_position).await?;
+            // Delete if both balances are zero
+            if new_borrow == U256::ZERO && debt_position.get_supply_balance() == U256::ZERO {
+                self.repo.delete_position(&user_str, &debt_str).await?;
+            } else {
+                self.repo.upsert_position(&debt_position).await?;
+            }
         }
 
         // Update collateral position (reduce supply)
@@ -281,7 +302,12 @@ impl PositionManager {
             collateral_position.last_updated_tx = tx_hash;
             collateral_position.updated_at = chrono::Utc::now().timestamp();
 
-            self.repo.upsert_position(&collateral_position).await?;
+            // Delete if both balances are zero
+            if new_supply == U256::ZERO && collateral_position.get_borrow_balance() == U256::ZERO {
+                self.repo.delete_position(&user_str, &collateral_str).await?;
+            } else {
+                self.repo.upsert_position(&collateral_position).await?;
+            }
         }
 
         info!(

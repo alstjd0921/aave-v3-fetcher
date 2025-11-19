@@ -8,6 +8,7 @@ A high-performance Rust application that fetches and tracks all user positions o
 - **Real-time Monitoring**: Subscribes to new blocks and processes position changes instantly
 - **SQLite Storage**: Efficient local database with indexed queries for fast lookups
 - **Position Tracking**: Automatically maintains supply and borrow balances per user per reserve
+- **Auto-Cleanup**: Automatically deletes positions when both supply and borrow balances reach zero
 - **Event Audit Trail**: Stores all processed events for complete transparency
 - **Resumable**: Can resume from last synced block after interruption
 - **Production Ready**: Built with alloy-rs, sqlx, and tokio for reliability and performance
@@ -16,11 +17,41 @@ A high-performance Rust application that fetches and tracks all user positions o
 
 The application monitors these Aave V3 Pool events:
 
-- **Supply**: User deposits assets into the pool
-- **Withdraw**: User withdraws assets from the pool
-- **Borrow**: User borrows assets from the pool
-- **Repay**: User repays borrowed assets
-- **LiquidationCall**: Liquidation of undercollateralized positions
+- **Supply**: User deposits assets into the pool → Increases `supply_balance`
+- **Withdraw**: User withdraws assets from the pool → Decreases `supply_balance`
+- **Borrow**: User borrows assets from the pool → Increases `borrow_balance`
+- **Repay**: User repays borrowed assets → Decreases `borrow_balance`
+- **LiquidationCall**: Liquidation of undercollateralized positions → Decreases both balances
+
+## Position Lifecycle
+
+### Creation
+A position is **automatically created** when:
+- User supplies assets (supply_balance > 0)
+- User borrows assets (borrow_balance > 0)
+
+### Updates
+Position balances are updated on every relevant event:
+- Supply/Borrow: Balance increases
+- Withdraw/Repay: Balance decreases
+- Liquidation: Both collateral and debt balances decrease
+
+### Automatic Deletion
+A position is **automatically deleted** when:
+- `supply_balance == 0` AND `borrow_balance == 0`
+
+This happens after:
+- User withdraws all supplied assets AND has no borrows
+- User repays all borrowed assets AND has no supply
+- Combination of withdraw + repay that zeros both balances
+
+**Example:**
+```
+User supplies 1000 USDC → Position created (supply: 1000, borrow: 0)
+User borrows 500 DAI   → New position created (supply: 0, borrow: 500)
+User withdraws 1000 USDC → First position deleted ✓
+User repays 500 DAI    → Second position deleted ✓
+```
 
 ## Prerequisites
 

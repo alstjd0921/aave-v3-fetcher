@@ -70,6 +70,27 @@ impl Repository {
         Ok(())
     }
 
+    /// Delete a position (used when both supply and borrow are zero)
+    pub async fn delete_position(&self, user: &str, reserve: &str) -> Result<()> {
+        sqlx::query(
+            r#"
+            DELETE FROM positions
+            WHERE user_address = ? AND reserve_address = ?
+            "#,
+        )
+        .bind(user)
+        .bind(reserve)
+        .execute(&self.pool)
+        .await?;
+
+        debug!(
+            "Deleted position for user {} reserve {} (both balances are zero)",
+            user, reserve
+        );
+
+        Ok(())
+    }
+
     /// Get all active positions (non-zero balance)
     #[allow(dead_code)]
     pub async fn get_active_positions(&self) -> Result<Vec<Position>> {
