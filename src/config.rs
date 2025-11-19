@@ -1,4 +1,4 @@
-use alloy::primitives::{Address, address};
+use alloy::primitives::Address;
 use anyhow::{Context, Result};
 use std::env;
 
