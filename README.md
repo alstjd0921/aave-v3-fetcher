@@ -1,372 +1,215 @@
-# Aave V3 Position Fetcher
+# Aave Position Fetcher (V3 + V4)
 
-A high-performance Rust application that fetches and tracks all user positions on Aave V3 lending pools. It performs initial historical synchronization and then monitors new blocks in real-time to keep positions up-to-date.
+A high-performance Rust application that fetches and tracks all user positions on Aave V3 and Aave V4. It performs initial historical synchronization and then monitors new blocks in real-time to keep positions up-to-date.
+
+It is built as the position source for the `b-arb-artemis` liquidation bot, which polls the SQLite databases (read-only, WAL mode) every block for the list of users with outstanding debt.
 
 ## Features
 
-- **Historical Sync**: Fetches all historical events from Aave V3 deployment block to current
-- **Real-time Monitoring**: Subscribes to new blocks and processes position changes instantly
-- **SQLite Storage**: Efficient local database with indexed queries for fast lookups
-- **Position Tracking**: Automatically maintains supply and borrow balances per user per reserve
-- **Auto-Cleanup**: Automatically deletes positions when both supply and borrow balances reach zero
-- **Event Audit Trail**: Stores all processed events for complete transparency
-- **Resumable**: Can resume from last synced block after interruption
-- **Production Ready**: Built with alloy-rs, sqlx, and tokio for reliability and performance
+- **Dual Protocol**: Syncs Aave V3 (Pool events) and Aave V4 (Spoke events) concurrently into **separate databases**
+- **Historical Sync**: Fetches all historical events from deployment block to current, batched in one SQLite transaction per `eth_getLogs` range
+- **Real-time Monitoring**: Subscribes to new blocks; every gap (missed blocks, websocket hiccups, RPC errors) is backfilled automatically, so the sync is gap-free
+- **Adaptive Batching**: The `get_logs` block range shrinks automatically when the provider rejects a request (response size limits) and grows back after consecutive successes
+- **Resilient**: Never exits on RPC failures - a supervision loop rebuilds the connection with backoff (endpoint down at startup, connection lost mid-run, stalled subscription via a 90s header watchdog) and resumes from the last committed block; also retries with backoff on per-request errors and tolerates lagging load-balanced RPC nodes
+- **Position Tracking**: Maintains supply and borrow balances per user per reserve; positions are deleted when both sides reach zero
+- **Consumer-oriented Indexing**: Partial indexes matching the liquidation bot's query (`WHERE borrow_balance != '0'` / `WHERE drawn_shares != '0'`)
+- **Event Audit Trail**: Stores all processed events; batches commit atomically (events + positions + sync state), so a crash can never half-apply a batch
+- **Resumable**: Resumes from the last synced block after interruption (per protocol, independently)
 
 ## Tracked Events
 
-The application monitors these Aave V3 Pool events:
+### Aave V3 (Pool, v3.3+)
 
-- **Supply**: User deposits assets into the pool → Increases `supply_balance`
-- **Withdraw**: User withdraws assets from the pool → Decreases `supply_balance`
-- **Borrow**: User borrows assets from the pool → Increases `borrow_balance`
-- **Repay**: User repays borrowed assets → Decreases `borrow_balance`
-- **LiquidationCall**: Liquidation of undercollateralized positions → Decreases both balances
+| Event | Effect |
+|---|---|
+| `Supply` | supply_balance += amount |
+| `Withdraw` | supply_balance -= amount |
+| `Borrow` | borrow_balance += amount |
+| `Repay` | borrow_balance -= amount; with `useATokens`, supply_balance -= amount too |
+| `LiquidationCall` | borrow -= debtToCover (debt reserve), supply -= liquidatedCollateral (collateral reserve) |
+| `DeficitCreated` | borrow -= amountCreated (bad debt burned after liquidation, v3.3+) |
 
-## Position Lifecycle
+V3 balances are event-derived underlying amounts. They **exclude accrued interest**, so they are approximations — the consumer recomputes exact debt on-chain and only relies on "does this user have debt".
 
-### Creation
-A position is **automatically created** when:
-- User supplies assets (supply_balance > 0)
-- User borrows assets (borrow_balance > 0)
+### Aave V4 (Spokes)
 
-### Updates
-Position balances are updated on every relevant event:
-- Supply/Borrow: Balance increases
-- Withdraw/Repay: Balance decreases
-- Liquidation: Both collateral and debt balances decrease
+V4 positions live on Spoke contracts and all events are denominated in **shares**, which only change on events (no interest-accrual drift). Balances are therefore **exact**, including zero-detection for position deletion.
 
-### Automatic Deletion
-A position is **automatically deleted** when:
-- `supply_balance == 0` AND `borrow_balance == 0`
+| Event | Effect |
+|---|---|
+| `Supply` | supply_shares += suppliedShares |
+| `Withdraw` | supply_shares -= withdrawnShares |
+| `Borrow` | drawn_shares += drawnShares |
+| `Repay` | drawn_shares -= drawnShares |
+| `LiquidationCall` | user: drawn_shares -= drawnSharesLiquidated, supply_shares -= collateralSharesLiquidated; liquidator: supply_shares += collateralSharesToLiquidator (when receiveShares) |
+| `ReportDeficit` | drawn_shares -= drawnShares (bad debt written off to the Hub) |
 
-This happens after:
-- User withdraws all supplied assets AND has no borrows
-- User repays all borrowed assets AND has no supply
-- Combination of withdraw + repay that zeros both balances
-
-**Example:**
-```
-User supplies 1000 USDC → Position created (supply: 1000, borrow: 0)
-User borrows 500 DAI   → New position created (supply: 0, borrow: 500)
-User withdraws 1000 USDC → First position deleted ✓
-User repays 500 DAI    → Second position deleted ✓
-```
-
-## Prerequisites
-
-- Rust 1.75+ (2024 edition)
-- WebSocket RPC endpoint (Alchemy, Infura, or QuickNode recommended)
+A V4 reserve is identified by `(spoke_address, reserve_id)` — reserve ids are per-spoke.
 
 ## Quick Start
 
-### 1. Clone and Setup
-
 ```bash
-git clone <repository-url>
-cd aave3-fetcher
-
-# Copy environment template
 cp .env.example .env
-```
+# edit .env: set WS_RPC_URL
 
-### 2. Configure Environment
-
-Edit `.env` with your settings:
-
-```env
-# Required: Your WebSocket RPC URL
-WS_RPC_URL=wss://eth-mainnet.g.alchemy.com/v2/YOUR_API_KEY
-
-# Aave V3 Pool address (Ethereum Mainnet)
-POOL_ADDRESS=0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2
-
-# Database location
-DATABASE_URL=sqlite://./data/aave.db
-
-# Start from Aave V3 deployment block (Ethereum Mainnet)
-START_BLOCK=16291127
-
-# Enable both historical and real-time sync
-SYNC_HISTORICAL=true
-SYNC_REALTIME=true
-```
-
-### 3. Build and Run
-
-```bash
-# Build the project
 cargo build --release
-
-# Run the application
 cargo run --release
 ```
 
-## Network Configuration
+## Configuration
 
-**Important Note about START_BLOCK:**
-- `START_BLOCK` is **only used on the first run** when no database exists
-- On subsequent runs, the application **automatically resumes** from the last synced block stored in the database
-- To start fresh, delete the database file: `rm -rf ./data/aave.db*`
+All configuration is via environment variables (or `.env`):
 
-### Ethereum Mainnet
-```env
-POOL_ADDRESS=0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2
-START_BLOCK=16291127  # Only used on first run
-```
+| Variable | Default | Description |
+|---|---|---|
+| `WS_RPC_URL` | (required) | WebSocket RPC endpoint, shared by both pipelines |
+| `USERNAME` / `PASSWORD` | — | Optional RPC basic auth |
+| `SYNC_HISTORICAL` | `true` | Run historical sync |
+| `SYNC_REALTIME` | `true` | Run real-time listener |
+| `BATCH_SIZE` | `10000` | Max block range per `eth_getLogs` (auto-shrinks on errors) |
+| `V3_ENABLED` | `true` | Enable the V3 pipeline |
+| `POOL_ADDRESS` | mainnet V3 Pool | Aave V3 Pool address |
+| `DATABASE_URL` | `sqlite://./data/aave.db` | V3 SQLite database |
+| `START_BLOCK` | `16291127` | V3 sync start (first run only) |
+| `V4_ENABLED` | `true` | Enable the V4 pipeline |
+| `V4_SPOKE_ADDRESSES` | 4 mainnet spokes | Comma-separated V4 Spoke addresses |
+| `V4_DATABASE_URL` | `sqlite://./data/aave_v4.db` | V4 SQLite database (separate from V3) |
+| `V4_START_BLOCK` | `24720899` | V4 sync start (first run only) |
 
-### Polygon
-```env
-POOL_ADDRESS=0x794a61358D6845594F94dc1DB02A252b5b4814aD
-START_BLOCK=41170190
-```
+**Note about start blocks:** they are **only used on the first run** when no sync state exists. On subsequent runs, each pipeline **automatically resumes** from its own last synced block. To start fresh, delete the corresponding database file.
 
-### Arbitrum
-```env
-POOL_ADDRESS=0x794a61358D6845594F94dc1DB02A252b5b4814aD
-START_BLOCK=84922188
-```
+### Aave V4 Mainnet Addresses (launched 2026-03-30)
 
-### Optimism
-```env
-POOL_ADDRESS=0x794a61358D6845594F94dc1DB02A252b5b4814aD
-START_BLOCK=93398033
-```
+Spokes (default `V4_SPOKE_ADDRESSES`):
+
+| Spoke | Address | Deployed at block |
+|---|---|---|
+| Main | `0x94e7A5dCbE816e498b89aB752661904E2F56c485` | 24720899 |
+| Bluechip | `0x973a023A77420ba610f06b3858aD991Df6d85A08` | 24720920 |
+| Ethena Correlated | `0x58131E79531caB1d52301228d1f7b842F26B9649` | 24720926 |
+| Ethena Ecosystem | `0xba1B3D55D249692b669A164024A838309B7508AF` | 24720923 |
 
 ## Database Schema
 
-### Positions Table
-Stores current position state for each user and reserve:
+### V3 (`DATABASE_URL`)
+
+Unchanged from previous versions — existing databases keep working and the consumer query is untouched:
 
 ```sql
 CREATE TABLE positions (
-    user_address TEXT NOT NULL,
+    user_address TEXT NOT NULL,          -- 0x-prefixed lowercase hex
     reserve_address TEXT NOT NULL,
-    supply_balance TEXT NOT NULL,  -- U256 as string
-    borrow_balance TEXT NOT NULL,  -- U256 as string
+    supply_balance TEXT NOT NULL,        -- U256 as decimal string
+    borrow_balance TEXT NOT NULL,
     last_updated_block INTEGER NOT NULL,
     last_updated_tx TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_address, reserve_address)
 );
+-- + events, sync_state, and a partial index on borrowers:
+-- CREATE INDEX idx_positions_borrowers ON positions(user_address) WHERE borrow_balance != '0';
 ```
 
-### Events Table
-Audit trail of all processed events:
+### V4 (`V4_DATABASE_URL`)
 
 ```sql
-CREATE TABLE events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    block_number INTEGER NOT NULL,
-    block_hash TEXT NOT NULL,
-    tx_hash TEXT NOT NULL,
-    log_index INTEGER NOT NULL,
-    event_type TEXT NOT NULL,
+CREATE TABLE positions (
     user_address TEXT NOT NULL,
-    reserve_address TEXT NOT NULL,
-    amount TEXT NOT NULL,
-    processed_at INTEGER NOT NULL,
-    UNIQUE(tx_hash, log_index)
+    spoke_address TEXT NOT NULL,
+    reserve_id INTEGER NOT NULL,
+    supply_shares TEXT NOT NULL,         -- U256 as decimal string, exact
+    drawn_shares TEXT NOT NULL,          -- debt shares, exact
+    last_updated_block INTEGER NOT NULL,
+    last_updated_tx TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_address, spoke_address, reserve_id)
 );
+-- + events (with spoke_address, reserve_id, shares, amount), sync_state,
+-- and the same partial borrower index on drawn_shares != '0'
 ```
 
-### Sync State Table
-Tracks synchronization progress:
+### Consumer queries
 
 ```sql
-CREATE TABLE sync_state (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    last_synced_block INTEGER NOT NULL,
-    last_synced_block_hash TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
-);
+-- V3: users with outstanding debt (used by b-arb-artemis)
+SELECT DISTINCT user_address FROM positions WHERE borrow_balance != '0';
+
+-- V4: users with outstanding debt, per spoke
+SELECT DISTINCT user_address FROM positions WHERE drawn_shares != '0';
+SELECT DISTINCT user_address FROM positions
+WHERE drawn_shares != '0' AND spoke_address = '0x94e7a5dcbe816e498b89ab752661904e2f56c485';
 ```
 
-## Usage Modes
-
-### Historical Sync Only
-Fetch all historical data without real-time monitoring:
-
-```env
-SYNC_HISTORICAL=true
-SYNC_REALTIME=false
-```
-
-### Real-time Only
-Monitor new blocks only (assumes historical data already synced):
-
-```env
-SYNC_HISTORICAL=false
-SYNC_REALTIME=true
-```
-
-### Full Mode (Recommended)
-Historical sync followed by real-time monitoring:
-
-```env
-SYNC_HISTORICAL=true
-SYNC_REALTIME=true
-```
-
-## Querying Positions
-
-Use any SQLite client to query the database:
-
-```bash
-sqlite3 ./data/aave.db
-```
-
-Example queries:
-
-```sql
--- Get all active positions
-SELECT * FROM positions
-WHERE supply_balance != '0' OR borrow_balance != '0';
-
--- Get positions for a specific user
-SELECT * FROM positions
-WHERE user_address = '0x...';
-
--- Get total active positions
-SELECT COUNT(*) FROM positions
-WHERE supply_balance != '0' OR borrow_balance != '0';
-
--- Get recent events
-SELECT * FROM events
-ORDER BY block_number DESC
-LIMIT 100;
-```
-
-## Sync Resume & Recovery
-
-The application automatically saves sync progress to the database:
-
-### How It Works
-
-1. **First Run** (no database exists):
-   - Uses `START_BLOCK` from `.env` as the starting point
-   - Creates database and `sync_state` table
-   - Updates sync progress after each batch (every 10,000 blocks)
-
-2. **Resume** (database exists):
-   - **Ignores `START_BLOCK` config** and uses saved progress instead
-   - Automatically continues from `last_synced_block + 1`
-   - Shows clear log messages indicating resume point
-
-3. **Real-time Mode**:
-   - Continuously updates `sync_state` with each new block
-   - If interrupted, resumes from last processed block
-
-### Starting Fresh
-
-To reset and start over from `START_BLOCK`:
-
-```bash
-# Stop the application, then delete the database
-rm -rf ./data/aave.db*
-
-# Restart - will use START_BLOCK from .env
-cargo run --release
-```
-
-### Example Logs
-
-**First Run:**
-```
-INFO  🆕 No previous sync state found - starting fresh sync
-INFO  📍 Starting from block 16291127 (from START_BLOCK config)
-INFO  Starting historical event sync
-```
-
-**Resume:**
-```
-INFO  🔄 Database found! Resuming sync from block 19450001 (previous sync stopped at block 19450000)
-INFO  📝 Note: START_BLOCK config is ignored when resuming from existing database
-INFO  Starting historical event sync
-```
-
-## Performance
-
-- **Batch Processing**: Historical events fetched in 10,000 block batches to optimize RPC usage
-- **Indexed Queries**: All tables have appropriate indexes for fast lookups
-- **WAL Mode**: SQLite configured with Write-Ahead Logging for better concurrency
-- **Connection Pooling**: Configurable connection pool (default: 5 connections)
-- **Automatic Resume**: Saves progress after each batch, safe to interrupt and restart
+Both queries are served by the `idx_positions_borrowers` partial index. Addresses are stored as 0x-prefixed **lowercase** hex.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     Main Application                     │
-├─────────────────────────────────────────────────────────┤
-│                                                          │
-│  ┌──────────────────┐      ┌────────────────────┐      │
-│  │ Historical       │      │ Realtime           │      │
-│  │ Fetcher          │      │ Listener           │      │
-│  │                  │      │                    │      │
-│  │ - Batch fetch    │      │ - Block subscribe  │      │
-│  │ - Event decode   │      │ - Event decode     │      │
-│  └────────┬─────────┘      └─────────┬──────────┘      │
-│           │                          │                 │
-│           └──────────┬───────────────┘                 │
-│                      │                                 │
-│           ┌──────────▼──────────┐                      │
-│           │  Position Manager   │                      │
-│           │                     │                      │
-│           │  - Supply tracking  │                      │
-│           │  - Borrow tracking  │                      │
-│           │  - Liquidations     │                      │
-│           └──────────┬──────────┘                      │
-│                      │                                 │
-│           ┌──────────▼──────────┐                      │
-│           │   DB Repository     │                      │
-│           │                     │                      │
-│           │  - Positions        │                      │
-│           │  - Events           │                      │
-│           │  - Sync State       │                      │
-│           └─────────────────────┘                      │
-└─────────────────────────────────────────────────────────┘
+                    ┌────────────────────────────┐
+                    │   Shared WS Provider       │
+                    └──────┬──────────────┬──────┘
+                           │              │
+              ┌────────────▼───┐   ┌──────▼─────────┐
+              │ SyncEngine(V3) │   │ SyncEngine(V4) │   generic engine:
+              │                │   │                │   - historical batches
+              │  V3Sink        │   │  V4Sink        │   - adaptive range
+              │  Pool events   │   │  Spoke events  │   - realtime + gap backfill
+              └───────┬────────┘   └──────┬─────────┘   - retry/backoff
+                      │                   │
+              ┌───────▼────────┐   ┌──────▼─────────┐
+              │  aave.db       │   │  aave_v4.db    │
+              │  positions     │   │  positions     │
+              │  events        │   │  events        │
+              │  sync_state    │   │  sync_state    │
+              └────────────────┘   └────────────────┘
 ```
 
-## Monitoring
+Each batch (one `get_logs` range or one realtime block) is written in a **single SQLite transaction**: event rows, position updates, and the sync state advance together. Duplicate logs are ignored via the `(tx_hash, log_index)` unique constraint, so overlapping refetches are safe.
 
-The application logs important events and statistics:
+## Consistency & Limitations
 
+- **Atomic batches**: a crash never leaves a half-applied batch; on restart the pipeline resumes from the last committed block.
+- **V3 balances are approximate** (interest accrual, aToken transfers are invisible to Pool events). The debt-side signal (`borrow_balance != '0'`) errs on the side of keeping users listed; `DeficitCreated` handling cleans up bad-debt phantoms.
+- **V4 balances are exact** (share-denominated events cover every position change, including liquidator share receipts and deficit write-offs).
+- **Reorgs**: events are deduplicated by `(tx_hash, log_index)` and blocks are re-queried by number, so shallow reorgs converge; deep reorg recovery (rewinding positions) is not implemented.
+
+## Deployment (systemd)
+
+Build on the server (SQLite is bundled - no system packages beyond a C toolchain):
+
+```bash
+# prerequisites: rustup + cc
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+sudo apt-get install -y build-essential   # Debian/Ubuntu
+
+git clone <repo> && cd aave3-fetcher
+cargo build --release
+
+sudo mkdir -p /opt/aave-fetcher/data
+sudo cp target/release/aave3-fetcher /opt/aave-fetcher/
+sudo cp .env.example /opt/aave-fetcher/.env   # edit: WS_RPC_URL 필수
+sudo cp deploy/aave-fetcher.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aave-fetcher
+journalctl -u aave-fetcher -f
 ```
-INFO  Starting Aave V3 Position Fetcher
-INFO  Configuration loaded successfully
-INFO  Pool address: 0x87870...
-INFO  Successfully connected to RPC
-INFO  Starting historical event sync
-INFO  Fetching events from block 16291127 to 16301127 (0.05% complete)
-INFO  Processing 1247 events in this batch
-INFO  Stats at block 19500000: 12543 active positions, 1245678 total events
+
+Notes:
+
+- **First run starts from the deployment blocks** (V3: 16291127, V4: 24720899) because no sync state exists yet; subsequent restarts resume automatically.
+- The full V3 historical sync fetches ~9.2M blocks of Pool events (millions of rows, DB roughly 2 GB). Duration depends on the RPC endpoint - typically well under an hour on a private node, a few hours on rate-limited public endpoints. Progress percentage is logged per batch.
+- Run the consumer (b-arb-artemis) **on the same machine** and point it at the same file: `--aave-position-db /opt/aave-fetcher/data/aave.db`. SQLite over NFS is not safe.
+- To re-sync from scratch: stop the service and delete `data/aave.db*` (or `data/aave_v4.db*`).
+
+## Development
+
+```bash
+cargo build --release
+cargo fmt --all
+cargo clippy --all-targets
 ```
-
-## Error Handling
-
-- **Network Errors**: Automatic retry with exponential backoff (TODO)
-- **RPC Rate Limits**: Configurable batch sizes to stay within limits
-- **Chain Reorgs**: Block hash tracking for reorg detection (basic implementation)
-- **Duplicate Events**: Unique constraints prevent duplicate processing
-
-## Contributing
-
-Contributions are welcome! Please open an issue or submit a pull request.
-
-## License
-
-MIT
 
 ## Acknowledgments
 
-- Built with [alloy-rs](https://github.com/alloy-rs/alloy) - Modern Ethereum library for Rust
-- [sqlx](https://github.com/launchbadge/sqlx) - Async SQL with compile-time checked queries
-- [Aave V3](https://github.com/aave/aave-v3-core) - Decentralized lending protocol
-
-## Support
-
-For issues and questions:
-- Open an issue on GitHub
-- Check Aave V3 documentation: https://docs.aave.com/
-- Alloy documentation: https://alloy.rs/
+- Built with [alloy-rs](https://github.com/alloy-rs/alloy) and [sqlx](https://github.com/launchbadge/sqlx)
+- [Aave V3](https://github.com/aave-dao/aave-v3-origin) / [Aave V4](https://github.com/aave/aave-v4)

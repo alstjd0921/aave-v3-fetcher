@@ -1,0 +1,22 @@
+[Unit]
+Description=Aave V3/V4 Position Fetcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 실행 유저 (필요에 맞게 변경)
+User=aave
+Group=aave
+WorkingDirectory=/opt/aave-fetcher
+# .env는 WorkingDirectory에서 자동 로드됨 (dotenvy)
+ExecStart=/opt/aave-fetcher/aave3-fetcher
+Restart=always
+RestartSec=5
+Environment=RUST_LOG=aave3_fetcher=info,sqlx=warn
+
+# SQLite WAL 파일이 data/에 생성되므로 쓰기 권한 필요
+ReadWritePaths=/opt/aave-fetcher/data
+
+[Install]
+WantedBy=multi-user.target
