@@ -7,8 +7,8 @@ mod sync;
 use alloy::providers::{Provider, ProviderBuilder, WsConnect};
 use alloy::transports::Authorization;
 use anyhow::{Context, Result};
-use config::{Config, V3Config, V4Config};
-use protocols::{v3::V3Sink, v4::V4Sink};
+use config::{Config, MorphoConfig, V3Config, V4Config};
+use protocols::{morpho::MorphoSink, v3::V3Sink, v4::V4Sink};
 use sqlx::SqlitePool;
 use std::time::{Duration, Instant};
 use sync::{LogSink, SyncEngine};
@@ -35,9 +35,11 @@ async fn main() -> Result<()> {
 
     let config = Config::from_env().context("Failed to load configuration")?;
     info!(
-        "Configuration loaded (v3: {}, v4: {})",
+        "Configuration loaded (v3: {}, v4: {}, spark: {}, morpho: {})",
         config.v3.is_some(),
-        config.v4.is_some()
+        config.v4.is_some(),
+        config.spark.is_some(),
+        config.morpho.is_some()
     );
 
     // Databases are local - initialize once; failures here are configuration
@@ -62,6 +64,27 @@ async fn main() -> Result<()> {
         }
         None => None,
     };
+    // SparkLend is an Aave v3.0.x fork - same events, same schema (V3 migrator)
+    let spark = match &config.spark {
+        Some(cfg) => {
+            info!("[spark] Pool address: {:?}", cfg.pool_address);
+            let pool = db::init_db(&cfg.database_url, &db::V3_MIGRATOR)
+                .await
+                .context("Failed to initialize Spark database")?;
+            Some((cfg.clone(), pool))
+        }
+        None => None,
+    };
+    let morpho = match &config.morpho {
+        Some(cfg) => {
+            info!("[morpho] Morpho address: {:?}", cfg.morpho_address);
+            let pool = db::init_db(&cfg.database_url, &db::MORPHO_MIGRATOR)
+                .await
+                .context("Failed to initialize Morpho database")?;
+            Some((cfg.clone(), pool))
+        }
+        None => None,
+    };
 
     // Supervision loop: any RPC/transport failure (endpoint down at startup,
     // connection lost mid-run, stalled subscription) tears the pipelines
@@ -71,7 +94,15 @@ async fn main() -> Result<()> {
     let mut delay = RECONNECT_DELAY;
     loop {
         let started = Instant::now();
-        match run_pipelines(&config, v3.as_ref(), v4.as_ref()).await {
+        match run_pipelines(
+            &config,
+            v3.as_ref(),
+            v4.as_ref(),
+            spark.as_ref(),
+            morpho.as_ref(),
+        )
+        .await
+        {
             Ok(()) => break,
             Err(e) => {
                 if started.elapsed() > STABLE_RUN {
@@ -94,6 +125,8 @@ async fn run_pipelines(
     config: &Config,
     v3: Option<&(V3Config, SqlitePool)>,
     v4: Option<&(V4Config, SqlitePool)>,
+    spark: Option<&(V3Config, SqlitePool)>,
+    morpho: Option<&(MorphoConfig, SqlitePool)>,
 ) -> Result<()> {
     info!("Connecting to RPC: {}", config.ws_rpc_url);
     let ws = if let (Some(username), Some(password)) = (&config.username, &config.password) {
@@ -111,7 +144,7 @@ async fn run_pipelines(
         let Some((cfg, pool)) = v3 else {
             return Ok(());
         };
-        let sink = V3Sink::new(cfg.pool_address, pool.clone());
+        let sink = V3Sink::new(cfg.pool_address, pool.clone(), "aave-v3");
         run_pipeline(config, provider.clone(), sink, cfg.start_block).await
     };
 
@@ -123,7 +156,23 @@ async fn run_pipelines(
         run_pipeline(config, provider.clone(), sink, cfg.start_block).await
     };
 
-    tokio::try_join!(v3_pipeline, v4_pipeline)?;
+    let spark_pipeline = async {
+        let Some((cfg, pool)) = spark else {
+            return Ok(());
+        };
+        let sink = V3Sink::new(cfg.pool_address, pool.clone(), "spark");
+        run_pipeline(config, provider.clone(), sink, cfg.start_block).await
+    };
+
+    let morpho_pipeline = async {
+        let Some((cfg, pool)) = morpho else {
+            return Ok(());
+        };
+        let sink = MorphoSink::new(cfg.morpho_address, pool.clone());
+        run_pipeline(config, provider.clone(), sink, cfg.start_block).await
+    };
+
+    tokio::try_join!(v3_pipeline, v4_pipeline, spark_pipeline, morpho_pipeline)?;
 
     Ok(())
 }

@@ -1,3 +1,4 @@
+pub mod morpho;
 pub mod v3;
 pub mod v4;
 
@@ -13,6 +14,7 @@ use tracing::info;
 
 pub static V3_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 pub static V4_MIGRATOR: Migrator = sqlx::migrate!("./migrations_v4");
+pub static MORPHO_MIGRATOR: Migrator = sqlx::migrate!("./migrations_morpho");
 
 /// Canonical address encoding for DB storage: 0x-prefixed lowercase hex.
 /// Existing rows written by older versions used lowercase, and the

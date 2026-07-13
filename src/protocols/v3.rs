@@ -10,14 +10,22 @@ use tracing::{debug, info, warn};
 /// Aave V3 sink: positions keyed by (user, reserve address), balances are
 /// event-derived underlying amounts (approximate - interest accrual is not
 /// reflected, the consumer verifies exact state on-chain).
+///
+/// Also serves Aave v3.0.x forks with identical events (e.g. SparkLend) —
+/// pass the fork's pool address and a distinguishing label.
 pub struct V3Sink {
     pool_address: Address,
     db: SqlitePool,
+    label: &'static str,
 }
 
 impl V3Sink {
-    pub fn new(pool_address: Address, db: SqlitePool) -> Self {
-        Self { pool_address, db }
+    pub fn new(pool_address: Address, db: SqlitePool, label: &'static str) -> Self {
+        Self {
+            pool_address,
+            db,
+            label,
+        }
     }
 
     async fn apply_event(
@@ -124,7 +132,8 @@ impl V3Sink {
                 )
                 .await?;
                 info!(
-                    "Liquidation: user={} debt_covered={} collateral_liquidated={}",
+                    "[{}] Liquidation: user={} debt_covered={} collateral_liquidated={}",
+                    self.label,
                     addr_str(*user),
                     debt_to_cover,
                     liquidated_collateral_amount
@@ -223,7 +232,7 @@ impl V3Sink {
 #[async_trait::async_trait]
 impl crate::sync::LogSink for V3Sink {
     fn label(&self) -> &'static str {
-        "aave-v3"
+        self.label
     }
 
     fn addresses(&self) -> Vec<Address> {
@@ -249,7 +258,11 @@ impl crate::sync::LogSink for V3Sink {
 
         for log in &logs {
             let Some(event) = V3Event::decode(log) else {
-                warn!("[aave-v3] Undecodable log, topic0={:?}", log.topic0());
+                warn!(
+                    "[{}] Undecodable log, topic0={:?}",
+                    self.label,
+                    log.topic0()
+                );
                 continue;
             };
             let meta = LogMeta::from_log(log)?;
@@ -286,7 +299,10 @@ impl crate::sync::LogSink for V3Sink {
     async fn log_stats(&self, block: u64) -> Result<()> {
         let positions = dbv3::count_active_positions(&self.db).await?;
         let events = dbv3::count_events(&self.db).await?;
-        info!("[aave-v3] Stats at block {block}: {positions} active positions, {events} events");
+        info!(
+            "[{}] Stats at block {block}: {positions} active positions, {events} events",
+            self.label
+        );
         Ok(())
     }
 }
@@ -306,7 +322,7 @@ mod tests {
     const DAI: Address = address!("6B175474E89094C44Da98b954EedeAC495271d0F");
 
     async fn sink() -> V3Sink {
-        V3Sink::new(POOL, test_pool(&crate::db::V3_MIGRATOR).await)
+        V3Sink::new(POOL, test_pool(&crate::db::V3_MIGRATOR).await, "aave-v3")
     }
 
     async fn positions(sink: &V3Sink) -> Vec<(String, String, String, String)> {
