@@ -93,6 +93,7 @@ pub enum V3Event {
         user: Address,
         debt_to_cover: U256,
         liquidated_collateral_amount: U256,
+        liquidator: Address,
     },
     DeficitCreated {
         user: Address,
@@ -154,6 +155,7 @@ impl V3Event {
                 user: decoded.data.user,
                 debt_to_cover: decoded.data.debtToCover,
                 liquidated_collateral_amount: decoded.data.liquidatedCollateralAmount,
+                liquidator: decoded.data.liquidator,
             })
         } else if topic0 == &DeficitCreated::SIGNATURE_HASH {
             let decoded = DeficitCreated::decode_log(prim_log).ok()?;
@@ -199,6 +201,14 @@ impl V3Event {
             V3Event::Repay { reserve, .. } => *reserve,
             V3Event::LiquidationCall { debt_asset, .. } => *debt_asset,
             V3Event::DeficitCreated { debt_asset, .. } => *debt_asset,
+        }
+    }
+
+    /// The liquidation executor (None for non-liquidation events)
+    pub fn liquidator(&self) -> Option<Address> {
+        match self {
+            V3Event::LiquidationCall { liquidator, .. } => Some(*liquidator),
+            _ => None,
         }
     }
 

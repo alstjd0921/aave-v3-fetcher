@@ -108,6 +108,7 @@ pub enum MorphoEvent {
     Liquidate {
         id: B256,
         borrower: Address,
+        caller: Address,
         repaid_assets: U256,
         repaid_shares: U256,
         seized_assets: U256,
@@ -176,6 +177,7 @@ impl MorphoEvent {
             Some(MorphoEvent::Liquidate {
                 id: d.data.id,
                 borrower: d.data.borrower,
+                caller: d.data.caller,
                 repaid_assets: d.data.repaidAssets,
                 repaid_shares: d.data.repaidShares,
                 seized_assets: d.data.seizedAssets,
@@ -217,6 +219,14 @@ impl MorphoEvent {
             | MorphoEvent::Borrow { on_behalf, .. }
             | MorphoEvent::Repay { on_behalf, .. } => *on_behalf,
             MorphoEvent::Liquidate { borrower, .. } => *borrower,
+        }
+    }
+
+    /// The liquidation executor (None for non-liquidation events)
+    pub fn liquidator(&self) -> Option<Address> {
+        match self {
+            MorphoEvent::Liquidate { caller, .. } => Some(*caller),
+            _ => None,
         }
     }
 

@@ -310,6 +310,7 @@ impl crate::sync::LogSink for V4Sink {
                     reserve_id: reserve_id_i64(event.reserve_id())?,
                     shares: event.shares().to_string(),
                     amount: event.amount().to_string(),
+                    liquidator: event.liquidator().map(addr_str),
                 },
             )
             .await?;

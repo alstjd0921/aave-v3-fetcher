@@ -106,7 +106,9 @@ CREATE TABLE positions (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_address, reserve_address)
 );
--- + events, sync_state, and a partial index on borrowers:
+-- + events (incl. nullable `liquidator` — set on LiquidationCall/Liquidate
+--   rows so downstream consumers can attribute liquidations), sync_state,
+--   and a partial index on borrowers:
 -- CREATE INDEX idx_positions_borrowers ON positions(user_address) WHERE borrow_balance != '0';
 ```
 
@@ -200,6 +202,23 @@ Notes:
 - The full V3 historical sync fetches ~9.2M blocks of Pool events (millions of rows, DB roughly 2 GB). Duration depends on the RPC endpoint - typically well under an hour on a private node, a few hours on rate-limited public endpoints. Progress percentage is logged per batch.
 - Run the consumer (b-arb-artemis) **on the same machine** and point it at the same file: `--aave-position-db /opt/aave-fetcher/data/aave.db`. SQLite over NFS is not safe.
 - To re-sync from scratch: stop the service and delete `data/aave.db*` (or `data/aave_v4.db*`).
+
+## Backfilling liquidators
+
+Liquidation rows synced before the `liquidator` column existed have `NULL`
+liquidators. Instead of a full re-sync, run the one-shot backfill (same `.env`;
+the fetcher can keep running - it only touches NULL rows):
+
+```bash
+cargo run --release --bin backfill_liquidators
+```
+
+For each enabled pipeline it scans only the block range that still has NULL
+liquidation rows, re-fetches just the liquidation logs via topic-filtered
+`eth_getLogs` (liquidations are sparse, so this is fast), and updates rows by
+`(tx_hash, log_index)`. Idempotent and resumable - re-running skips filled
+rows; rows whose logs are no longer on the canonical chain stay NULL and are
+reported at the end.
 
 ## Development
 

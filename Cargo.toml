@@ -2,6 +2,7 @@
 name = "aave3-fetcher"
 version = "0.2.0"
 edition = "2024"
+default-run = "aave3-fetcher"
 
 [dependencies]
 # Ethereum interaction with alloy (aligned with b-arb-artemis)

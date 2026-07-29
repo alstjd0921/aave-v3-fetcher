@@ -231,6 +231,14 @@ impl V4Event {
         }
     }
 
+    /// The liquidation executor (None for non-liquidation events)
+    pub fn liquidator(&self) -> Option<Address> {
+        match self {
+            V4Event::LiquidationCall { liquidator, .. } => Some(*liquidator),
+            _ => None,
+        }
+    }
+
     /// The primary share delta for the audit trail
     pub fn shares(&self) -> U256 {
         match self {

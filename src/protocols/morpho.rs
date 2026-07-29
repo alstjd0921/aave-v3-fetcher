@@ -267,6 +267,7 @@ impl crate::sync::LogSink for MorphoSink {
                     user_address: addr_str(event.user()),
                     amount: event.amount().to_string(),
                     shares: event.shares().to_string(),
+                    liquidator: event.liquidator().map(addr_str),
                 },
             )
             .await?;

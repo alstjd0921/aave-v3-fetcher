@@ -38,6 +38,8 @@ pub struct Event {
     pub user_address: String,
     pub reserve_address: String,
     pub amount: String,
+    /// Liquidation executor (LiquidationCall only)
+    pub liquidator: Option<String>,
 }
 
 /// Get a position for a user and reserve
@@ -120,8 +122,8 @@ where
     let result = sqlx::query(
         r#"
         INSERT INTO events (block_number, block_hash, tx_hash, log_index, event_type,
-                           user_address, reserve_address, amount, processed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           user_address, reserve_address, amount, liquidator, processed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tx_hash, log_index) DO NOTHING
         "#,
     )
@@ -133,6 +135,7 @@ where
     .bind(&event.user_address)
     .bind(&event.reserve_address)
     .bind(&event.amount)
+    .bind(&event.liquidator)
     .bind(chrono::Utc::now().timestamp())
     .execute(exec)
     .await?;

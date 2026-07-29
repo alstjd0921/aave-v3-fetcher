@@ -110,6 +110,7 @@ impl V3Sink {
                 user,
                 debt_to_cover,
                 liquidated_collateral_amount,
+                liquidator: _,
             } => {
                 self.adjust(
                     conn,
@@ -278,6 +279,7 @@ impl crate::sync::LogSink for V3Sink {
                     user_address: addr_str(event.user()),
                     reserve_address: addr_str(event.reserve()),
                     amount: event.amount().to_string(),
+                    liquidator: event.liquidator().map(addr_str),
                 },
             )
             .await?;

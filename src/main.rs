@@ -1,17 +1,12 @@
-mod config;
-mod db;
-mod events;
-mod protocols;
-mod sync;
-
+use aave3_fetcher::config::{Config, MorphoConfig, V3Config, V4Config};
+use aave3_fetcher::db;
+use aave3_fetcher::protocols::{morpho::MorphoSink, v3::V3Sink, v4::V4Sink};
+use aave3_fetcher::sync::{LogSink, SyncEngine};
 use alloy::providers::{Provider, ProviderBuilder, WsConnect};
 use alloy::transports::Authorization;
 use anyhow::{Context, Result};
-use config::{Config, MorphoConfig, V3Config, V4Config};
-use protocols::{morpho::MorphoSink, v3::V3Sink, v4::V4Sink};
 use sqlx::SqlitePool;
 use std::time::{Duration, Instant};
-use sync::{LogSink, SyncEngine};
 use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
